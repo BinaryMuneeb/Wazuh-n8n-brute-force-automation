@@ -1,0 +1,210 @@
+{
+  "name": "Wazuh Brute Force Auto-Response (Robust)",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "wazuh-bruteforce",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook-0001",
+      "name": "Wazuh Alert Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [250, 400],
+      "webhookId": "wazuh-bruteforce"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Handles BOTH cases automatically: payload wrapped under .body, or delivered flat.\nconst raw = $input.item.json.body ?? $input.item.json;\n\nreturn [{\n  json: {\n    rule_id: String(raw.rule?.id ?? ''),\n    rule_description: raw.rule?.description ?? 'Unknown',\n    rule_level: raw.rule?.level ?? 0,\n    agent_name: raw.agent?.name ?? 'Unknown',\n    agent_ip: raw.agent?.ip ?? 'Unknown',\n    attacker_ip: raw.data?.srcip ?? 'Unknown',\n    timestamp: raw.timestamp ?? new Date().toISOString(),\n    location: raw.location ?? 'Unknown'\n  }\n}];"
+      },
+      "id": "set-0002",
+      "name": "Extract Alert Fields",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [450, 400]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict" },
+          "conditions": [
+            {
+              "id": "cond-1",
+              "leftValue": "={{ $json.rule_id }}",
+              "rightValue": "5712",
+              "operator": { "type": "string", "operation": "equals" }
+            }
+          ]
+        }
+      },
+      "id": "if-0003",
+      "name": "Is Brute Force",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [650, 400]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "https://api.abuseipdb.com/api/v2/check",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            { "name": "ipAddress", "value": "={{ $json.attacker_ip }}" },
+            { "name": "maxAgeInDays", "value": "90" }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Key", "value": "Your_API_KEY" },
+            { "name": "Accept", "value": "application/json" }
+          ]
+        },
+        "options": {}
+      },
+      "id": "http-0004",
+      "name": "AbuseIPDB Lookup",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [850, 250]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Only ever reads $json (its own input) and Extract Alert Fields (always executed).\n// This node's whole job: flatten alert fields + abuse response into ONE object,\n// so nothing downstream ever needs to reach back across a branch.\nconst alert = $('Extract Alert Fields').item.json;\nconst abuse = $json.body?.data || {};\n\nreturn [{\n  json: {\n    rule_id: alert.rule_id,\n    rule_description: alert.rule_description,\n    rule_level: alert.rule_level,\n    agent_name: alert.agent_name,\n    agent_ip: alert.agent_ip,\n    attacker_ip: alert.attacker_ip,\n    timestamp: alert.timestamp,\n    location: alert.location,\n    abuse_score: abuse.abuseConfidenceScore || 0,\n    country: abuse.countryCode || 'Unknown',\n    isp: abuse.isp || 'Unknown'\n  }\n}];"
+      },
+      "id": "code-0005",
+      "name": "Normalize Abuse Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1050, 250]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict" },
+          "conditions": [
+            {
+              "id": "cond-2",
+              "leftValue": "={{ $json.abuse_score }}",
+              "rightValue": 50,
+              "operator": { "type": "number", "operation": "gt" }
+            }
+          ]
+        }
+      },
+      "id": "if-0006",
+      "name": "Score Above 50",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1250, 250]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Reads ONLY $json (its direct input from Score Above 50 true branch).\nconst fs = require('fs');\nconst data = $json;\nconst blocklistPath = '/home/node/.n8n/blocked_ips.txt';\nconst entry = data.attacker_ip + ':blocked_by_n8n:' + new Date().toISOString() + ':' + data.rule_description + '\\n';\n\ntry {\n  fs.appendFileSync(blocklistPath, entry);\n  data.blocked = true;\n  data.block_reason = 'AbuseIPDB score ' + data.abuse_score + '% — auto-blocked';\n} catch (err) {\n  data.blocked = false;\n  data.block_reason = 'Block attempt failed: ' + err.message;\n}\n\nreturn [{ json: data }];"
+      },
+      "id": "code-0007",
+      "name": "Auto Block IP",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1450, 150]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Reads ONLY $json (its direct input from Score Above 50 false branch).\nconst data = $json;\ndata.blocked = false;\ndata.block_reason = 'AbuseIPDB score ' + data.abuse_score + '% — below threshold, not blocked';\nreturn [{ json: data }];"
+      },
+      "id": "code-0008",
+      "name": "Log Only Low Score",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1450, 350]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Fed directly from 'Is Brute Force' FALSE branch — AbuseIPDB never ran here,\n// so this reads ONLY Extract Alert Fields (always executed, never branched past yet).\nconst alert = $('Extract Alert Fields').item.json;\n\nreturn [{\n  json: {\n    rule_id: alert.rule_id,\n    rule_description: alert.rule_description,\n    rule_level: alert.rule_level,\n    agent_name: alert.agent_name,\n    agent_ip: alert.agent_ip,\n    attacker_ip: alert.attacker_ip,\n    timestamp: alert.timestamp,\n    location: alert.location,\n    abuse_score: 0,\n    country: 'Unknown',\n    isp: 'Unknown',\n    blocked: false,\n    block_reason: 'Not a brute-force rule match — logged only'\n  }\n}];"
+      },
+      "id": "code-0009",
+      "name": "Log Only No Check",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [850, 550]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://discord.com/api/webhooks/YOUR_WEBHOOK_ID/YOUR_WEBHOOK_TOKEN",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ content: \"🚨 SECURITY ALERT\\n\\nRule: \" + $json.rule_description + \"\\nSeverity: Level \" + $json.rule_level + \"\\nAttacker IP: \" + $json.attacker_ip + \"\\nTarget Agent: \" + $json.agent_name + \" (\" + $json.agent_ip + \")\\nTime: \" + $json.timestamp + \"\\n🔍 AbuseIPDB Score: \" + $json.abuse_score + \"%\\n\" + ($json.blocked === true ? \"✅ IP Auto-Blocked by n8n\" : \"ℹ️ \" + $json.block_reason) }) }}",
+        "options": {}
+      },
+      "id": "discord-0010",
+      "name": "Discord Notify",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [1650, 400]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Reads ONLY $json — every upstream branch already normalized to the same shape,\n// so no cross-node reference is ever needed here.\nconst data = $json;\ndata.processed_at = new Date().toISOString();\nreturn [{ json: data }];"
+      },
+      "id": "code-0011",
+      "name": "Merge Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1850, 400]
+    },
+    {
+      "parameters": {
+        "jsCode": "const fs = require('fs');\nconst data = $json;\nconst safeTime = (data.timestamp || new Date().toISOString()).replace(/[:.]/g, '-');\nconst dir = '/home/node/.n8n/incidents';\nconst filename = dir + '/incident_' + safeTime + '.json';\n\nif (!fs.existsSync(dir)) {\n  fs.mkdirSync(dir, { recursive: true });\n}\nfs.writeFileSync(filename, JSON.stringify(data, null, 2));\n\nreturn [{ json: { saved: true, file: filename } }];"
+      },
+      "id": "code-0012",
+      "name": "Save Incident",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2050, 400]
+    },
+    {
+      "parameters": { "options": {} },
+      "id": "respond-0013",
+      "name": "Respond OK",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [2250, 400]
+    }
+  ],
+  "connections": {
+    "Wazuh Alert Webhook": { "main": [[{ "node": "Extract Alert Fields", "type": "main", "index": 0 }]] },
+    "Extract Alert Fields": { "main": [[{ "node": "Is Brute Force", "type": "main", "index": 0 }]] },
+    "Is Brute Force": {
+      "main": [
+        [{ "node": "AbuseIPDB Lookup", "type": "main", "index": 0 }],
+        [{ "node": "Log Only No Check", "type": "main", "index": 0 }]
+      ]
+    },
+    "AbuseIPDB Lookup": { "main": [[{ "node": "Normalize Abuse Data", "type": "main", "index": 0 }]] },
+    "Normalize Abuse Data": { "main": [[{ "node": "Score Above 50", "type": "main", "index": 0 }]] },
+    "Score Above 50": {
+      "main": [
+        [{ "node": "Auto Block IP", "type": "main", "index": 0 }],
+        [{ "node": "Log Only Low Score", "type": "main", "index": 0 }]
+      ]
+    },
+    "Auto Block IP": { "main": [[{ "node": "Discord Notify", "type": "main", "index": 0 }]] },
+    "Log Only Low Score": { "main": [[{ "node": "Discord Notify", "type": "main", "index": 0 }]] },
+    "Log Only No Check": { "main": [[{ "node": "Discord Notify", "type": "main", "index": 0 }]] },
+    "Discord Notify": { "main": [[{ "node": "Merge Data", "type": "main", "index": 0 }]] },
+    "Merge Data": { "main": [[{ "node": "Save Incident", "type": "main", "index": 0 }]] },
+    "Save Incident": { "main": [[{ "node": "Respond OK", "type": "main", "index": 0 }]] }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveExecutionProgress": true,
+    "saveManualExecutions": true,
+    "timezone": "UTC"
+  },
+  "staticData": null,
+  "tags": []
+}

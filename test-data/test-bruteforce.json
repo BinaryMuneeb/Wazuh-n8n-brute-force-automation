@@ -1,0 +1,22 @@
+{
+  "timestamp": "2026-08-22T16:05:23Z",
+  "rule": {
+    "id": "5712",
+    "level": 10,
+    "description": "SSHD brute force trying to get access to the system.",
+    "groups": ["syslog", "sshd", "authentication_failed"]
+  },
+  "agent": {
+    "id": "001",
+    "name": "wazuh-siem",
+    "ip": "YOUR_AGENT_IP"
+  },
+  "data": {
+    "srcip": "185.220.101.47",
+    "srcport": "51422",
+    "dstuser": "root",
+    "protocol": "ssh"
+  },
+  "location": "/var/log/auth.log",
+  "full_log": "Aug 22 16:05:20 wazuh-siem sshd[8842]: Failed password for invalid user root from 185.220.101.47 port 51422 ssh2"
+}
